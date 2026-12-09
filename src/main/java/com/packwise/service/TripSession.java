@@ -1,6 +1,5 @@
 package com.packwise.service;
 
-import com.packwise.model.BatteryItem;
 import com.packwise.model.CarryOn;
 import com.packwise.model.CheckedBag;
 import com.packwise.model.Destination;
@@ -12,85 +11,66 @@ import com.packwise.model.PersonalItem;
 import com.packwise.model.Season;
 import com.packwise.model.Trip;
 import com.packwise.model.TripPurpose;
-import com.packwise.policy.AirlineLimitRule;
 import com.packwise.policy.AirlinePolicy;
 import com.packwise.policy.AirlinePolicyFactory;
-import com.packwise.policy.ComplianceFinding;
-import com.packwise.policy.CustomsProhibitionRule;
-import com.packwise.policy.SecurityRule;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /**
- * Subject/Coordinator in the Observer pattern.
- * Manages the active Trip, mutates items/bags, and notifies all TripObservers on every state change.
+ * Facade over the packing subsystem, and Subject in the Observer pattern.
+ *
+ * Facade: callers (ApiController, tests) make one simple call such as createTrip() or moveItem();
+ * TripSession hides the many objects involved (CatalogRepository, AirlinePolicyFactory, Trip,
+ * Luggage subclasses, PackableItemFactory, PackingStrategyFactory, PackingStrategy, observers).
+ *
+ * Observer: after every change it notifies all registered TripObservers.
+ *
+ * It depends only on abstractions (CatalogRepository, TripObserver); which observers exist is
+ * decided by the caller (Main), not here (Dependency Inversion).
  */
 public class TripSession {
-    private final DataRepository repository;
+    private final CatalogRepository catalog;
     private final List<TripObserver> observers = new ArrayList<>();
-    private final CapacityObserver capacityObserver;
-    private final ComplianceObserver complianceObserver;
-    private final TipsEngine tipsEngine;
     private Trip currentTrip;
 
-    public TripSession(DataRepository repository) {
-        this.repository = repository;
-        this.capacityObserver = new CapacityObserver();
-        this.complianceObserver = new ComplianceObserver(List.of(
-                new AirlineLimitRule(),
-                new SecurityRule(),
-                new CustomsProhibitionRule()
-        ));
-        this.tipsEngine = new TipsEngine();
-
-        registerObserver(capacityObserver);
-        registerObserver(complianceObserver);
-        registerObserver(tipsEngine);
-
-        // Initialize a sensible default trip so the UI opens ready to explore
-        createTrip("JP", Season.WINTER, TripPurpose.BUSINESS, 5, "NORMAL");
+    public TripSession(CatalogRepository catalog) {
+        if (catalog == null) {
+            throw new IllegalArgumentException("A catalog repository is required.");
+        }
+        this.catalog = catalog;
     }
 
     public void registerObserver(TripObserver observer) {
-        observers.add(observer);
-    }
-
-    private void notifyObservers() {
-        if (currentTrip == null) {
-            return;
+        if (observer == null) {
+            throw new IllegalArgumentException("Observer cannot be null.");
         }
-        for (TripObserver observer : observers) {
+        observers.add(observer);
+        if (currentTrip != null) {
             observer.onTripUpdated(currentTrip);
         }
     }
 
+    public void removeObserver(TripObserver observer) {
+        observers.remove(observer);
+    }
+
     public Trip createTrip(String destinationCode, Season season, TripPurpose purpose,
                            int durationDays, String airlineTierCode) {
-        Destination dest = repository.findDestinationByCode(destinationCode)
+        Destination destination = catalog.findDestinationByCode(destinationCode)
                 .orElseThrow(() -> new IllegalArgumentException("Unknown destination: " + destinationCode));
         AirlinePolicy policy = AirlinePolicyFactory.fromCode(airlineTierCode);
 
-        Trip trip = new Trip(dest, season, purpose, durationDays, policy);
+        Trip trip = new Trip(destination, season, purpose, durationDays, policy);
+        // Start with exactly the bags the airline tier includes
+        addBags(trip, PersonalItem.CATEGORY, policy.getPersonalItemAllowance().getMaxCount());
+        addBags(trip, CarryOn.CATEGORY, policy.getCarryOnAllowance().getMaxCount());
+        addBags(trip, CheckedBag.CATEGORY, policy.getCheckedBagAllowance().getMaxCount());
 
-        // Initialize the luggage containers normally included with the selected airline tier
-        for (int i = 1; i <= policy.getMaxPersonalItems(); i++) {
-            trip.addLuggage(createBagByCategory("PERSONAL_ITEM", i));
-        }
-        for (int i = 1; i <= policy.getMaxCarryOns(); i++) {
-            trip.addLuggage(createBagByCategory("CARRY_ON", i));
-        }
-        for (int i = 1; i <= policy.getMaxCheckedBags(); i++) {
-            trip.addLuggage(createBagByCategory("CHECKED_BAG", i));
-        }
-
-        // Generate starter packing list via Strategy pattern
-        PackingStrategy strategy = PackingStrategy.forPurpose(purpose);
+        PackingStrategy strategy = PackingStrategyFactory.forPurpose(purpose);
         List<PackableItem> starterItems = strategy.generateStarterList(
-                dest, season, durationDays, repository.getItemTemplates()
-        );
+                destination, season, durationDays, catalog.getItemTemplates());
         for (PackableItem item : starterItems) {
             trip.addUnpackedItem(item);
         }
@@ -100,67 +80,42 @@ public class TripSession {
         return trip;
     }
 
+    /** Makes an existing trip (for example one loaded from disk) the active trip. */
+    public void openTrip(Trip trip) {
+        if (trip == null) {
+            throw new IllegalArgumentException("Trip cannot be null.");
+        }
+        this.currentTrip = trip;
+        notifyObservers();
+    }
+
+    /** Adds a bag beyond the tier's allowance (e.g. a second carry-on); the extra-luggage warning turns on. */
     public Luggage addExtraLuggage(String category) {
-        if (category == null || category.isBlank()) {
-            throw new IllegalArgumentException("Luggage category is required.");
-        }
-        String normalized = category.trim().toUpperCase();
-        int nextIndex = 1;
-        for (Luggage existing : currentTrip.getLuggageContainers()) {
-            if (existing.getCategory().equals(normalized)) {
-                nextIndex++;
-            }
-        }
-        Luggage extra = createBagByCategory(normalized, nextIndex);
-        currentTrip.addLuggage(extra);
+        Luggage bag = requireTrip().addNewLuggage(category);
         notifyObservers();
-        return extra;
+        return bag;
     }
 
+    /** Removes a bag; its items go back to the "To pack" list. */
     public void removeLuggage(String luggageId) {
-        Luggage removed = currentTrip.removeLuggageById(luggageId)
+        requireTrip().removeLuggage(luggageId)
                 .orElseThrow(() -> new IllegalArgumentException("Luggage not found: " + luggageId));
-        for (PackableItem item : new ArrayList<>(removed.getItems())) {
-            removed.removeItemById(item.getId());
-            currentTrip.addUnpackedItem(item);
-        }
         notifyObservers();
     }
 
-    private Luggage createBagByCategory(String category, int index) {
-        String suffix = index > 1 ? " #" + index : "";
-        return switch (category) {
-            case "PERSONAL_ITEM" -> new PersonalItem(
-                    "personal-" + index + "-" + System.nanoTime() % 10000,
-                    "Personal Backpack" + suffix + " (16L)",
-                    new com.packwise.model.Dimensions(40, 30, 15), 16.0, 0.7);
-            case "CARRY_ON" -> new CarryOn(
-                    "carryon-" + index + "-" + System.nanoTime() % 10000,
-                    "Carry-On Spinner" + suffix + " (38L)",
-                    new com.packwise.model.Dimensions(55, 38, 23), 38.0, 2.8);
-            case "CHECKED_BAG" -> new CheckedBag(
-                    "checked-" + index + "-" + System.nanoTime() % 10000,
-                    "Checked Suitcase" + suffix + " (72L)",
-                    new com.packwise.model.Dimensions(75, 48, 30), 72.0, 4.2);
-            default -> throw new IllegalArgumentException("Unknown luggage category: " + category);
-        };
-    }
-
+    /** Adds a general item; liquids and batteries are detected from liquidMl and the tags. */
     public PackableItem addCustomItem(String name, String category, double weightKg, double volumeL,
-                                      int liquidMl, Set<ItemTag> tags, String targetBagId) {
-        return addCustomItem("GENERAL", name, category, weightKg, volumeL, liquidMl, 0, tags, targetBagId);
+                                      int liquidMl, Set<ItemTag> tags, String targetContainerId) {
+        return addCustomItem(null, name, category, weightKg, volumeL, liquidMl, 0, tags, targetContainerId);
     }
 
+    /** Adds an item of the given type (GENERAL, LIQUID, BATTERY or FOOD). */
     public PackableItem addCustomItem(String itemType, String name, String category, double weightKg, double volumeL,
-                                      int liquidMl, int batteryMah, Set<ItemTag> tags, String targetBagId) {
-        PackableItem item = PackableItemFactory.create(itemType, name, category, weightKg, volumeL, liquidMl, batteryMah, tags);
-        if (targetBagId == null || targetBagId.isBlank() || "UNPACKED".equalsIgnoreCase(targetBagId)) {
-            currentTrip.addUnpackedItem(item);
-        } else {
-            Luggage bag = currentTrip.findLuggageById(targetBagId)
-                    .orElseThrow(() -> new IllegalArgumentException("Unknown bag: " + targetBagId));
-            bag.addItem(item);
-        }
+                                      int liquidMl, int batteryMah, Set<ItemTag> tags, String targetContainerId) {
+        Trip trip = requireTrip();
+        PackableItem item = PackableItemFactory.create(itemType, name, category, weightKg, volumeL,
+                liquidMl, batteryMah, tags);
+        trip.addItem(item, targetContainerId);
         notifyObservers();
         return item;
     }
@@ -169,46 +124,30 @@ public class TripSession {
         updateItemSizing(itemId, weightKg, volumeL, liquidMl, null);
     }
 
-    public void updateItemSizing(String itemId, double weightKg, double volumeL, Integer liquidMl, Integer batteryMah) {
-        PackableItem item = currentTrip.findItemAnywhere(itemId)
+    /** Changes an item's size; liquidMl and batteryMah are optional (null keeps the current value). */
+    public void updateItemSizing(String itemId, double weightKg, double volumeL, Integer liquidMl,
+                                 Integer batteryMah) {
+        PackableItem item = requireTrip().findItem(itemId)
                 .orElseThrow(() -> new IllegalArgumentException("Item not found: " + itemId));
         item.setWeightKg(weightKg);
         item.setVolumeL(volumeL);
         if (liquidMl != null) {
             item.setLiquidMl(liquidMl);
         }
-        if (batteryMah != null && item instanceof BatteryItem battery) {
-            battery.setBatteryMah(batteryMah);
+        if (batteryMah != null) {
+            item.setBatteryMah(batteryMah);
         }
         notifyObservers();
     }
 
     public void removeItem(String itemId) {
-        if (!currentTrip.removeItemAnywhere(itemId)) {
-            throw new IllegalArgumentException("Item not found: " + itemId);
-        }
+        requireTrip().removeItem(itemId)
+                .orElseThrow(() -> new IllegalArgumentException("Item not found: " + itemId));
         notifyObservers();
     }
 
     public void moveItem(String itemId, String targetContainerId) {
-        Optional<PackableItem> removed = currentTrip.removeUnpackedItemById(itemId);
-        if (removed.isEmpty()) {
-            for (Luggage bag : currentTrip.getLuggageContainers()) {
-                removed = bag.removeItemById(itemId);
-                if (removed.isPresent()) {
-                    break;
-                }
-            }
-        }
-        PackableItem item = removed.orElseThrow(() -> new IllegalArgumentException("Item not found: " + itemId));
-
-        if (targetContainerId == null || targetContainerId.isBlank() || "UNPACKED".equalsIgnoreCase(targetContainerId)) {
-            currentTrip.addUnpackedItem(item);
-        } else {
-            Luggage target = currentTrip.findLuggageById(targetContainerId)
-                    .orElseThrow(() -> new IllegalArgumentException("Target bag not found: " + targetContainerId));
-            target.addItem(item);
-        }
+        requireTrip().moveItem(itemId, targetContainerId);
         notifyObservers();
     }
 
@@ -216,18 +155,22 @@ public class TripSession {
         return currentTrip;
     }
 
-    public List<ComplianceFinding> getAllFindings() {
-        List<ComplianceFinding> all = new ArrayList<>();
-        all.addAll(capacityObserver.getLatestFindings());
-        all.addAll(complianceObserver.getLatestFindings());
-        return all;
+    private void notifyObservers() {
+        for (TripObserver observer : observers) {
+            observer.onTripUpdated(currentTrip);
+        }
     }
 
-    public TipsEngine getTipsEngine() {
-        return tipsEngine;
+    private static void addBags(Trip trip, String category, int count) {
+        for (int i = 0; i < count; i++) {
+            trip.addNewLuggage(category);
+        }
     }
 
-    public DataRepository getRepository() {
-        return repository;
+    private Trip requireTrip() {
+        if (currentTrip == null) {
+            throw new IllegalStateException("No trip has been created yet.");
+        }
+        return currentTrip;
     }
 }

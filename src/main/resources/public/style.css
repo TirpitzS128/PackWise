@@ -305,7 +305,8 @@ button {
   font-size: 0.88rem;
   font-weight: 600;
 }
-.over-allowance-banner.hidden { display: none; }
+.over-allowance-banner.hidden,
+.field.hidden { display: none; }
 
 .luggage-toolbar {
   display: flex;

@@ -6,6 +6,13 @@ import com.packwise.model.Dimensions;
  * Premium carrier tier: 1 personal item + 1 carry-on (14 kg) + 1 checked bag (23 kg).
  */
 public class PremiumAirlinePolicy extends AirlinePolicy {
+    private static final BaggageAllowance PERSONAL_ITEM =
+            new BaggageAllowance("Personal Items", 1, 10.0, new Dimensions(45, 35, 20));
+    private static final BaggageAllowance CARRY_ON =
+            new BaggageAllowance("Carry-Ons", 1, 14.0, new Dimensions(56, 40, 25));
+    private static final BaggageAllowance CHECKED_BAG =
+            new BaggageAllowance("Checked Bags", 1, 23.0, new Dimensions(80, 52, 32));
+
     @Override
     public String getTierCode() {
         return "PREMIUM";
@@ -22,47 +29,17 @@ public class PremiumAirlinePolicy extends AirlinePolicy {
     }
 
     @Override
-    public int getMaxPersonalItems() {
-        return 1;
+    public BaggageAllowance getPersonalItemAllowance() {
+        return PERSONAL_ITEM;
     }
 
     @Override
-    public int getMaxCarryOns() {
-        return 1;
+    public BaggageAllowance getCarryOnAllowance() {
+        return CARRY_ON;
     }
 
     @Override
-    public int getMaxCheckedBags() {
-        return 1;
-    }
-
-    @Override
-    public double getMaxPersonalItemWeightKg() {
-        return 10.0;
-    }
-
-    @Override
-    public double getMaxCarryOnWeightKg() {
-        return 14.0;
-    }
-
-    @Override
-    public double getMaxCheckedWeightKg() {
-        return 23.0;
-    }
-
-    @Override
-    public Dimensions getMaxPersonalItemDimensions() {
-        return new Dimensions(45, 35, 20);
-    }
-
-    @Override
-    public Dimensions getMaxCarryOnDimensions() {
-        return new Dimensions(56, 40, 25);
-    }
-
-    @Override
-    public Dimensions getMaxCheckedDimensions() {
-        return new Dimensions(80, 52, 32);
+    public BaggageAllowance getCheckedBagAllowance() {
+        return CHECKED_BAG;
     }
 }

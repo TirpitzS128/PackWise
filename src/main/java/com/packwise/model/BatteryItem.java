@@ -1,42 +1,45 @@
 package com.packwise.model;
 
-import java.util.EnumSet;
 import java.util.Set;
 
 /**
  * Specialized PackableItem for power banks and lithium-battery devices with a mAh capacity rating.
+ * Always tagged LITHIUM_BATTERY so the security rule checks where it is packed.
  */
 public class BatteryItem extends PackableItem {
-    public static final int MAX_AIRLINE_MAH = 27000; // ~100 Wh at 3.7V FAA/IATA cabin cap
+    public static final String TYPE = "BATTERY";
+
     private int batteryMah;
 
     public BatteryItem(String name, String category, double weightKg, double volumeL, int batteryMah, Set<ItemTag> tags) {
-        super(name, category, weightKg, volumeL, 0, withTag(tags, ItemTag.LITHIUM_BATTERY));
-        if (batteryMah < 0) {
-            throw new IllegalArgumentException("Battery capacity (mAh) cannot be negative.");
-        }
-        this.batteryMah = batteryMah;
+        this(null, name, category, weightKg, volumeL, batteryMah, tags);
     }
 
+    public BatteryItem(String id, String name, String category, double weightKg, double volumeL, int batteryMah,
+                       Set<ItemTag> tags) {
+        super(id, name, category, weightKg, volumeL, 0, withTag(tags, ItemTag.LITHIUM_BATTERY));
+        this.batteryMah = requireNonNegative(batteryMah);
+    }
+
+    @Override
     public int getBatteryMah() {
         return batteryMah;
     }
 
+    @Override
     public void setBatteryMah(int batteryMah) {
+        this.batteryMah = requireNonNegative(batteryMah);
+    }
+
+    private static int requireNonNegative(int batteryMah) {
         if (batteryMah < 0) {
             throw new IllegalArgumentException("Battery capacity (mAh) cannot be negative.");
         }
-        this.batteryMah = batteryMah;
+        return batteryMah;
     }
 
     @Override
     public String getItemType() {
-        return "BATTERY";
-    }
-
-    private static Set<ItemTag> withTag(Set<ItemTag> tags, ItemTag required) {
-        Set<ItemTag> copy = (tags == null || tags.isEmpty()) ? EnumSet.noneOf(ItemTag.class) : EnumSet.copyOf(tags);
-        copy.add(required);
-        return copy;
+        return TYPE;
     }
 }

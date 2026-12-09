@@ -1,6 +1,5 @@
 package com.packwise.policy;
 
-import com.packwise.model.BatteryItem;
 import com.packwise.model.ItemTag;
 import com.packwise.model.Luggage;
 import com.packwise.model.PackableItem;
@@ -17,6 +16,8 @@ import java.util.List;
  */
 public class SecurityRule implements ComplianceRule {
     public static final int MAX_CABIN_LIQUID_ML = 100;
+    /** About 100 Wh at 3.7 V: the FAA/IATA limit for batteries on a passenger flight. */
+    public static final int MAX_BATTERY_MAH = 27_000;
 
     @Override
     public List<ComplianceFinding> evaluate(Trip trip) {
@@ -51,7 +52,7 @@ public class SecurityRule implements ComplianceRule {
             }
         }
 
-        // Check unpacked items for >27,000 mAh flight prohibition (general battery reminders live in TipsEngine)
+        // Check unpacked items for >27,000 mAh flight prohibition (general battery reminders are travel tips)
         for (PackableItem item : trip.getUnpackedItems()) {
             checkBatteryCapacity(item, null, findings);
         }
@@ -60,13 +61,13 @@ public class SecurityRule implements ComplianceRule {
     }
 
     private void checkBatteryCapacity(PackableItem item, String bagId, List<ComplianceFinding> findings) {
-        if (item instanceof BatteryItem battery && battery.getBatteryMah() > BatteryItem.MAX_AIRLINE_MAH) {
+        if (item.getBatteryMah() > MAX_BATTERY_MAH) {
             findings.add(new ComplianceFinding(
                     ComplianceSeverity.PROHIBITED,
                     "Security (Battery Capacity)",
                     bagId,
                     item.getId(),
-                    "PROHIBITED: \"" + item.getName() + "\" (" + battery.getBatteryMah()
+                    "PROHIBITED: \"" + item.getName() + "\" (" + item.getBatteryMah()
                             + " mAh) exceeds the 27,000 mAh (100 Wh) FAA/IATA flight limit and cannot be brought onboard."
             ));
         }
